@@ -5,6 +5,7 @@ import { numberToWords } from '../utils/numberToWords.ts';
 import { exportProductsToCSV, parseCSVToProducts } from '../utils/csv.ts';
 import { generateInvoicePDF } from '../utils/pdfGenerator.ts';
 import { DEFAULT_BUSINESS_SETTINGS } from '../types/business.ts';
+import type { InvoiceData, InvoiceItem } from '../types/invoice.ts';
 
 console.log('=====================================================');
 console.log('🧪 RUNNING CRACKERS BILLING SUITE AUTOMATED TESTS');
@@ -15,7 +16,7 @@ console.log('TEST 1: Validating Product Catalogue Extraction...');
 assert.strictEqual(DEFAULT_PRODUCTS.length, 151, 'Expected 151 extracted products from Wholesale Price List 2026');
 
 // Test unique internal IDs
-const idSet = new Set();
+const idSet = new Set<string>();
 for (const p of DEFAULT_PRODUCTS) {
   assert(!idSet.has(p.id), `Duplicate internal ID found: ${p.id}`);
   idSet.add(p.id);
@@ -27,10 +28,10 @@ console.log('  ✓ 151 products validated with unique internal IDs and correct c
 
 // Test rates: Item 1 wholesale is 19.00, retail is 25.00
 const item1 = DEFAULT_PRODUCTS.find(p => p.displayId === '1');
-assert.strictEqual(item1.wholesaleRate, 19.0, 'Item 1 wholesale rate should be 19.00');
-assert.strictEqual(item1.retailRate, 25.0, 'Item 1 retail rate should be 25.00');
+assert.strictEqual(item1?.wholesaleRate, 19.0, 'Item 1 wholesale rate should be 19.00');
+assert.strictEqual(item1?.retailRate, 25.0, 'Item 1 retail rate should be 25.00');
 const item12 = DEFAULT_PRODUCTS.find(p => p.displayId === '12');
-assert.strictEqual(item12.wholesaleRate, 60.0, 'Item 12 (100 Crackers) wholesale rate should be 60.00');
+assert.strictEqual(item12?.wholesaleRate, 60.0, 'Item 12 (100 Crackers) wholesale rate should be 60.00');
 console.log('  ✓ Preserved exact wholesale rates and calculated retail rates');
 
 // 2. NUMBER TO WORDS
@@ -46,7 +47,7 @@ console.log('  ✓ Amount in words accurately formatted with Indian numbering sy
 console.log('\nTEST 3: Validating Calculations (1, 10, 32, 100 products)...');
 
 // A) 1 product
-const singleItem = [
+const singleItem: InvoiceItem[] = [
   { id: '1', displayId: '1', productName: '4" Lakshmi', quantity: 1, rate: 6500, per: '500 Pkt', amount: 6500, isDiscountable: true }
 ];
 const totals1 = calculateInvoiceTotals({ items: singleItem, discountPercent: 0, packingPercent: 3.0 });
@@ -56,7 +57,7 @@ assert.strictEqual(totals1.netAmount, 6695);
 console.log('  ✓ 1 item calculation verified (Goods: 6500, Packing: 195, Net: 6695)');
 
 // B) 32 items - Reference invoice 615
-const sample32 = [
+const sample32: InvoiceItem[] = [
   { id: '1', displayId: '12', productName: '100 Crackers', quantity: 2, rate: 60.0, per: '1 Box', amount: 120.0, isDiscountable: true },
   { id: '2', displayId: '13', productName: '300 Crackers', quantity: 1, rate: 140.0, per: '1 Box', amount: 140.0, isDiscountable: true },
   { id: '3', displayId: '15', productName: '1K', quantity: 1, rate: 340.0, per: '1 Box', amount: 340.0, isDiscountable: true },
@@ -101,7 +102,7 @@ assert.strictEqual(totals32.amountInWords, 'Ten Thousand Six Hundred Sixty Nine 
 console.log('  ✓ 32 items reference 615 invoice EXACT match (Goods: 10358.00, Net: 10669.00)');
 
 // C) 100 items (multi-page scale)
-const sample100 = [];
+const sample100: InvoiceItem[] = [];
 for (let i = 1; i <= 100; i++) {
   sample100.push({
     id: `item_${i}`,
@@ -132,8 +133,8 @@ console.log('  ✓ CSV export and import round-trip successful');
 // 5. PDF GENERATION & MULTI-PAGE VERIFICATION
 console.log('\nTEST 5: Validating PDF Generation with jsPDF & AutoTable...');
 
-// Test 1: Single item invoice (Generates 2-page wholesale standard matching reference)
-const invoice1 = {
+// Test 1: Single item invoice (summary at the bottom of the same page)
+const invoice1: InvoiceData = {
   invoiceNumber: 1,
   invoiceDate: '18-11-2026',
   customer: { name: 'RAJU', addressLine1: 'Market Road', city: 'MADURAI', mobile: '9842100000' },
@@ -141,11 +142,11 @@ const invoice1 = {
   totals: totals1
 };
 const doc1 = generateInvoicePDF(invoice1, DEFAULT_BUSINESS_SETTINGS);
-assert.strictEqual(doc1.getNumberOfPages(), 2, '1 item invoice generates 2 pages in wholesale standard');
-console.log('  ✓ 1-item PDF generated: 2 pages (Page 1 items, Page 2 Image 2 summary)');
+assert.strictEqual(doc1.getNumberOfPages(), 1, '1 item invoice fits on a single page');
+console.log('  ✓ 1-item PDF generated: 1 page with summary at the bottom');
 
 // Test 2: Reference 32 items invoice
-const invoice32 = {
+const invoice32: InvoiceData = {
   invoiceNumber: 615,
   invoiceDate: '05-11-2026',
   customer: { name: 'SENTHIL', addressLine1: '', city: 'KOVAI', mobile: '9894278131' },
@@ -153,11 +154,11 @@ const invoice32 = {
   totals: totals32
 };
 const doc32 = generateInvoicePDF(invoice32, DEFAULT_BUSINESS_SETTINGS);
-assert.strictEqual(doc32.getNumberOfPages(), 2, '32 items invoice should generate 2 pages (matching reference)');
-console.log('  ✓ 32-item PDF generated: exactly 2 pages (matching reference KOVAI SENTHIL 1.pdf)');
+assert.strictEqual(doc32.getNumberOfPages(), 2, '32 items invoice should generate 2 pages (items, then summary)');
+console.log('  ✓ 32-item PDF generated: exactly 2 pages');
 
 // Test 3: 100 items invoice
-const invoice100 = {
+const invoice100: InvoiceData = {
   invoiceNumber: 617,
   invoiceDate: '18-11-2026',
   billingMode: 'wholesale',
@@ -171,7 +172,7 @@ assert(pages100 >= 3, `100 items should cleanly break across multiple pages (gen
 console.log(`  ✓ 100-item PDF generated: ${pages100} pages with clean table continuation`);
 
 // Test 4: Retail invoice
-const invoiceRetail = {
+const invoiceRetail: InvoiceData = {
   invoiceNumber: 2,
   invoiceDate: '25-11-2026',
   billingMode: 'retail',
@@ -181,11 +182,11 @@ const invoiceRetail = {
   totals: totals1
 };
 const docRetail = generateInvoicePDF(invoiceRetail, DEFAULT_BUSINESS_SETTINGS);
-assert.strictEqual(docRetail.getNumberOfPages(), 2, 'Retail invoice generates 2 pages matching layout');
+assert.strictEqual(docRetail.getNumberOfPages(), 1, 'Short retail invoice fits on a single page');
 console.log('  ✓ Retail-mode PDF generated with RETAIL INVOICE heading and UPI payment QR code below HSNCODE');
 
 // Test 5: Paid invoice with PAID stamp
-const invoicePaid = {
+const invoicePaid: InvoiceData = {
   invoiceNumber: 3,
   invoiceDate: '25-11-2026',
   billingMode: 'wholesale',
@@ -201,11 +202,11 @@ console.log('  ✓ Paid invoice generated with verified [ PAID IN FULL ] stamp b
 
 // 6. CUSTOMER PURCHASE HISTORY AGGREGATION & INVOICE MANAGEMENT
 console.log('\nTEST 6: Validating Customer Purchase History & Aggregations...');
-const testInvoices = [
+const testInvoices: InvoiceData[] = [
   {
     invoiceNumber: 1,
     invoiceDate: '25-11-2026',
-    customer: { name: 'Ramesh Traders', mobile: '9876543210', city: 'Madurai' },
+    customer: { name: 'Ramesh Traders', addressLine1: '', mobile: '9876543210', city: 'Madurai' },
     items: singleItem,
     totals: totals1,
     paymentStatus: 'paid',
@@ -214,7 +215,7 @@ const testInvoices = [
   {
     invoiceNumber: 2,
     invoiceDate: '25-11-2026',
-    customer: { name: 'Ramesh Traders', mobile: '9876543210', city: 'Madurai' },
+    customer: { name: 'Ramesh Traders', addressLine1: '', mobile: '9876543210', city: 'Madurai' },
     items: sample32,
     totals: totals32,
     paymentStatus: 'unpaid'
@@ -222,7 +223,7 @@ const testInvoices = [
   {
     invoiceNumber: 3,
     invoiceDate: '25-11-2026',
-    customer: { name: 'Walk-in Customer', mobile: '', city: 'Sivakasi' },
+    customer: { name: 'Walk-in Customer', addressLine1: '', mobile: '', city: 'Sivakasi' },
     items: singleItem,
     totals: totals1,
     paymentStatus: 'paid',
@@ -231,7 +232,15 @@ const testInvoices = [
 ];
 
 // Test aggregation logic
-const customerMap = new Map();
+interface CustomerSummary {
+  name: string;
+  mobile: string;
+  invoices: InvoiceData[];
+  totalSpend: number;
+  totalPaid: number;
+  totalUnpaid: number;
+}
+const customerMap = new Map<string, CustomerSummary>();
 for (const inv of testInvoices) {
   const key = (inv.customer.mobile || inv.customer.name).toLowerCase();
   if (!customerMap.has(key)) {
@@ -244,7 +253,7 @@ for (const inv of testInvoices) {
       totalUnpaid: inv.paymentStatus !== 'paid' ? inv.totals.netAmount : 0
     });
   } else {
-    const existing = customerMap.get(key);
+    const existing = customerMap.get(key)!;
     existing.invoices.push(inv);
     existing.totalSpend += inv.totals.netAmount;
     if (inv.paymentStatus === 'paid') existing.totalPaid += inv.totals.netAmount;

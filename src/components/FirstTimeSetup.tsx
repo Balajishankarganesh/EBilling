@@ -31,7 +31,21 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({ onComplete }) =>
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Double-clicking any field fills every empty field with its placeholder example.
+  const fillExamples = (e: React.MouseEvent<HTMLFormElement>) => {
+    if (!(e.target instanceof HTMLInputElement) || !e.target.name) return;
+    const inputs = e.currentTarget.querySelectorAll<HTMLInputElement>('input[name]');
+    const examples = Array.from(inputs, input => ({
+      name: input.name as keyof BusinessSettings,
+      value: input.placeholder.replace(/^e\.g\. /, '')
+    }));
+    setFormData(prev => {
+      const filled = examples.filter(({ name }) => !String(prev[name] ?? '').trim());
+      return { ...prev, ...Object.fromEntries(filled.map(({ name, value }) => [name, value])) };
+    });
+  };
+
+  const handleLogoUpload =(e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 1024 * 1024 * 2) {
@@ -100,7 +114,7 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({ onComplete }) =>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form onSubmit={handleSubmit} onDoubleClick={fillExamples} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wide">
                 Shop Name *

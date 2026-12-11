@@ -17,6 +17,11 @@ export interface InvoiceItem {
   per: string;
   amount: number;
   isDiscountable: boolean;
+  // Wholesale packing details (optional)
+  caseNo?: string;
+  noOfCases?: number;
+  perCase?: number;
+  ratePerCase?: boolean; // only on bills saved while rates were entered per case
 }
 
 export interface InvoiceTotals {
@@ -50,6 +55,7 @@ export interface InvoiceData {
   invoiceDate: string; // DD-MM-YYYY or YYYY-MM-DD
   billingMode?: 'wholesale' | 'retail';
   paymentStatus?: 'unpaid' | 'paid';
+  payments?: { amount: number; date: string }[]; // part payments received (ISO date)
   paymentMethod?: 'upi' | 'cash' | 'gpay' | 'phonepe' | 'card';
   customer: InvoiceCustomer;
   items: InvoiceItem[];

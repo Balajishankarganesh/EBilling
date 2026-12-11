@@ -4,53 +4,86 @@ import { BusinessSettings } from '../types/business';
 import { getAllInvoices, updateInvoicePaymentStatus, deleteInvoice } from '../db/index';
 import { generateInvoicePDF } from '../utils/pdfGenerator';
 import { openWhatsAppChat } from '../utils/share';
+import { exportCustomersExcel, exportInvoicesExcel } from '../utils/excel';
+import { billDate, calendarPeriod } from '../utils/salesAnalytics';
+import { ExportMenu, InvoiceRow, MetricCard } from './HistoryParts';
+import { customerKey } from '../utils/customers';
+import { amountPaid, balanceDue, paymentState, withPayment } from '../utils/payments';
+import { saveInvoice } from '../db/index';
+import { PaymentDialog } from './PaymentDialog';
 import jsPDF from 'jspdf';
 import {
   Search,
-  Calendar,
-  User,
   Phone,
   MapPin,
-  CheckCircle2,
-  Clock,
   Eye,
-  Trash2,
   RefreshCw,
   Share2,
   FileText,
-  DollarSign,
   Users,
   ChevronDown,
   ChevronUp,
-  Download,
-  Receipt
+  ChevronLeft,
+  ChevronRight,
+  Receipt,
+  TrendingUp,
+  TrendingDown,
+  AlertCircle
 } from 'lucide-react';
+
+// When the bill was first saved, e.g. "01-12-2026, 05:00 PM"
+const formatEntryTime = (iso?: string): string => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const date = `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
+  const time = `${pad(d.getHours() % 12 || 12)}:${pad(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+  return `${date}, ${time}`;
+};
 
 interface HistoryScreenProps {
   businessSettings: BusinessSettings;
   onOpenPreview: (pdf: jsPDF, invoice: InvoiceData) => void;
+  billingMode: 'wholesale' | 'retail'; // only this type of bill is listed
+  onOpenCustomer: (key: string) => void;
 }
+
+type DateFilter = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'date';
+const PAGE_SIZE = 10;
+
+const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+const daysAgo = (n: number) => {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - n);
+};
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   businessSettings,
-  onOpenPreview
+  onOpenPreview,
+  billingMode,
+  onOpenCustomer
 }) => {
+  const modeName = billingMode === 'retail' ? 'Retail' : 'Wholesale';
   const [invoices, setInvoices] = useState<InvoiceData[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'customers'>('invoices');
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
-  const [modeFilter, setModeFilter] = useState<'all' | 'wholesale' | 'retail'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+  const [paying, setPaying] = useState<InvoiceData | null>(null);
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
+  const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [pickedDate, setPickedDate] = useState<string>(''); // YYYY-MM-DD
+  const [page, setPage] = useState(1);
 
   // Load invoices from IndexedDB
   const loadInvoices = async () => {
     try {
       setLoading(true);
       const data = await getAllInvoices();
-      setInvoices(data);
+      // Bills saved before the type was recorded were wholesale
+      setInvoices(data.filter(inv => (inv.billingMode ?? 'wholesale') === billingMode));
     } catch (err) {
       console.error('Failed to load invoices:', err);
     } finally {
@@ -66,6 +99,19 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   const handleTogglePayment = async (inv: InvoiceData) => {
     const nextStatus = inv.paymentStatus === 'paid' ? 'unpaid' : 'paid';
     await updateInvoicePaymentStatus(inv.invoiceNumber, nextStatus, 'upi');
+    await loadInvoices();
+  };
+
+  // Retail asks "full or partial"; wholesale marks the bill paid at once
+  const handleCollect = (inv: InvoiceData) => {
+    if (billingMode === 'retail') setPaying(inv);
+    else handleTogglePayment(inv);
+  };
+
+  const handleRecordPayment = async (amount: number) => {
+    if (!paying) return;
+    await saveInvoice(withPayment(paying, amount));
+    setPaying(null);
     await loadInvoices();
   };
 
@@ -89,38 +135,46 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       alert('No mobile number available for this customer.');
       return;
     }
-    const statusText = inv.paymentStatus === 'paid' ? ' [Status: PAID ✅]' : ' [Status: PENDING PAYMENT ⏳]';
-    const message = `Hello ${inv.customer.name || 'Sir/Madam'},\nRegarding Invoice #${inv.invoiceNumber} dated ${inv.invoiceDate} for ₹${inv.totals.netAmount.toFixed(2)}${statusText}.\nThank you for shopping at ${businessSettings.shopName}!`;
+    const statusText = inv.paymentStatus === 'paid'
+      ? ' [Status: PAID ✅]'
+      : amountPaid(inv) > 0
+        ? ` [Paid ₹${amountPaid(inv).toFixed(2)}, balance ₹${balanceDue(inv).toFixed(2)} ⏳]`
+        : ' [Status: PENDING PAYMENT ⏳]';
+    const message = `Hello ${inv.customer.name || 'Sir/Madam'},\nRegarding ${inv.billingMode === 'retail' ? 'Invoice' : 'Estimated Bill'} #${inv.invoiceNumber} dated ${inv.invoiceDate} for ₹${inv.totals.netAmount.toFixed(2)}${statusText}.\nThank you for shopping at ${businessSettings.shopName}!`;
     openWhatsAppChat(inv.customer.mobile, message);
   };
 
   // Summary Metrics
   const metrics = useMemo(() => {
-    const totalInvoices = invoices.length;
     let totalSales = 0;
     let totalPaid = 0;
-    let totalUnpaid = 0;
-    const customerMap = new Map<string, number>();
+    let paidCount = 0;
+    let today = 0;
+    let yesterday = 0;
+    const customers = new Set<string>();
 
     for (const inv of invoices) {
       const net = inv.totals?.netAmount || 0;
       totalSales += net;
-      if (inv.paymentStatus === 'paid') {
-        totalPaid += net;
-      } else {
-        totalUnpaid += net;
-      }
+      totalPaid += amountPaid(inv);
+      if (inv.paymentStatus === 'paid') paidCount += 1;
+      const date = billDate(inv);
+      if (date && sameDay(date, daysAgo(0))) today += net;
+      if (date && sameDay(date, daysAgo(1))) yesterday += net;
 
-      const key = (inv.customer.mobile || inv.customer.name || 'Walk-in').trim().toLowerCase();
-      customerMap.set(key, (customerMap.get(key) || 0) + 1);
+      customers.add(customerKey(inv.customer) || 'walk-in');
     }
 
     return {
-      totalInvoices,
+      totalInvoices: invoices.length,
       totalSales,
       totalPaid,
-      totalUnpaid,
-      uniqueCustomers: customerMap.size
+      totalUnpaid: totalSales - totalPaid,
+      paidCount,
+      unpaidCount: invoices.length - paidCount,
+      today,
+      yesterday,
+      uniqueCustomers: customers.size
     };
   }, [invoices]);
 
@@ -128,11 +182,24 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   const filteredInvoices = useMemo(() => {
     return invoices.filter(inv => {
       // Status filter
-      if (statusFilter === 'paid' && inv.paymentStatus !== 'paid') return false;
-      if (statusFilter === 'unpaid' && inv.paymentStatus === 'paid') return false;
+      if (statusFilter !== 'all' && paymentState(inv) !== statusFilter) return false;
 
-      // Mode filter
-      if (modeFilter !== 'all' && inv.billingMode !== modeFilter) return false;
+      // Date filter
+      if (dateFilter !== 'all') {
+        const date = billDate(inv);
+        if (!date) return false;
+        if (dateFilter === 'today' && !sameDay(date, daysAgo(0))) return false;
+        if (dateFilter === 'yesterday' && !sameDay(date, daysAgo(1))) return false;
+        if (dateFilter === 'week' && (date < daysAgo(6) || date > daysAgo(0))) return false;
+        if (dateFilter === 'month') {
+          const { from, to } = calendarPeriod('month', new Date());
+          if (date < from || date > to) return false;
+        }
+        if (dateFilter === 'date' && pickedDate) {
+          const [y, m, d] = pickedDate.split('-').map(Number);
+          if (!sameDay(date, new Date(y, m - 1, d))) return false;
+        }
+      }
 
       // Search query
       if (searchQuery.trim()) {
@@ -156,7 +223,29 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
 
       return true;
     });
-  }, [invoices, statusFilter, modeFilter, searchQuery]);
+  }, [invoices, statusFilter, dateFilter, pickedDate, searchQuery]);
+
+  // Pagination; a changed filter starts again from the first page
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, dateFilter, pickedDate, searchQuery]);
+  const pageCount = Math.max(1, Math.ceil(filteredInvoices.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageInvoices = filteredInvoices.slice(pageStart, pageStart + PAGE_SIZE);
+
+  const handleExportInvoicesExcel = async () => {
+    if (filteredInvoices.length === 0) {
+      alert('No invoices to export.');
+      return;
+    }
+    try {
+      await exportInvoicesExcel(filteredInvoices);
+    } catch (err) {
+      console.error('Failed to export invoices to Excel:', err);
+      alert('Could not create the Excel file.');
+    }
+  };
 
   // Grouped Customer Purchase History
   interface CustomerHistoryGroup {
@@ -175,12 +264,11 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     const map = new Map<string, CustomerHistoryGroup>();
 
     for (const inv of invoices) {
-      // Group key: mobile if available, else clean name, else 'walk-in'
-      const key = (inv.customer.mobile?.trim() || inv.customer.name?.trim() || 'walk-in-customer').toLowerCase();
+      const key = customerKey(inv.customer) || 'walk-in-customer';
       const existing = map.get(key);
 
       const net = inv.totals?.netAmount || 0;
-      const isPaid = inv.paymentStatus === 'paid';
+      const received = amountPaid(inv);
 
       if (!existing) {
         map.set(key, {
@@ -190,18 +278,15 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           city: inv.customer.city || '',
           invoices: [inv],
           totalPurchases: net,
-          totalPaid: isPaid ? net : 0,
-          totalUnpaid: !isPaid ? net : 0,
+          totalPaid: received,
+          totalUnpaid: net - received,
           lastPurchaseDate: inv.invoiceDate
         });
       } else {
         existing.invoices.push(inv);
         existing.totalPurchases += net;
-        if (isPaid) {
-          existing.totalPaid += net;
-        } else {
-          existing.totalUnpaid += net;
-        }
+        existing.totalPaid += received;
+        existing.totalUnpaid += net - received;
         if (!existing.mobile && inv.customer.mobile) existing.mobile = inv.customer.mobile;
         if (!existing.city && inv.customer.city) existing.city = inv.customer.city;
         if (existing.name === 'Walk-in Customer' && inv.customer.name) existing.name = inv.customer.name;
@@ -225,34 +310,19 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     return list;
   }, [invoices, searchQuery]);
 
-  // Export customer history to CSV
-  const handleExportCustomersCSV = () => {
+  // Export customer details to an Excel (.xlsx) file
+  const handleExportCustomersExcel = async () => {
     if (customerGroups.length === 0) {
       alert('No customer history to export.');
       return;
     }
 
-    const headers = ['Customer Name', 'Mobile', 'City', 'Total Invoices', 'Total Purchases (Rs)', 'Total Paid (Rs)', 'Total Unpaid (Rs)', 'Last Purchase Date'];
-    const rows = customerGroups.map(c => [
-      `"${c.name.replace(/"/g, '""')}"`,
-      `"${c.mobile}"`,
-      `"${c.city.replace(/"/g, '""')}"`,
-      c.invoices.length,
-      c.totalPurchases.toFixed(2),
-      c.totalPaid.toFixed(2),
-      c.totalUnpaid.toFixed(2),
-      `"${c.lastPurchaseDate}"`
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Customer_Purchase_History_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    try {
+      await exportCustomersExcel(customerGroups);
+    } catch (err) {
+      console.error('Failed to export customers to Excel:', err);
+      alert('Could not create the Excel file.');
+    }
   };
 
   return (
@@ -262,19 +332,20 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         <div>
           <h2 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight flex items-center gap-2">
             <Receipt className="w-6 h-6 text-orange-600" />
-            <span>Sales &amp; Customer History</span>
+            <span>{modeName} Sales &amp; Customer History</span>
           </h2>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-            View customer purchase history, past invoices, and payment statuses
+            Only {billingMode} bills are shown here: purchase history, past invoices, and payment statuses
           </p>
         </div>
 
-        {/* Sub-view switcher: Invoices vs Customers */}
-        <div className="flex items-center bg-gray-100 p-1 rounded-2xl border border-gray-200">
+        {/* Sub-view switcher: Invoices vs Customers, then actions */}
+        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center bg-gray-100 p-1 rounded-xl border border-gray-200">
           <button
             type="button"
             onClick={() => setActiveSubTab('invoices')}
-            className={`flex items-center space-x-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all ${
+            className={`flex items-center space-x-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
               activeSubTab === 'invoices'
                 ? 'bg-orange-600 text-white shadow-sm'
                 : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60'
@@ -287,7 +358,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           <button
             type="button"
             onClick={() => setActiveSubTab('customers')}
-            className={`flex items-center space-x-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-black transition-all ${
+            className={`flex items-center space-x-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
               activeSubTab === 'customers'
                 ? 'bg-orange-600 text-white shadow-sm'
                 : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60'
@@ -297,61 +368,50 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             <span>Customer Details ({customerGroups.length})</span>
           </button>
         </div>
+          <ExportMenu
+            buttonClass="flex items-center gap-2 px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm font-semibold text-gray-800 hover:bg-gray-50"
+            onInvoices={handleExportInvoicesExcel}
+            onCustomers={handleExportCustomersExcel}
+          />
+        </div>
       </div>
 
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 mb-4">
-        <div className="bg-white border border-gray-200 p-3 sm:p-3.5 rounded-2xl shadow-xs">
-          <div className="flex items-center justify-between text-gray-500 mb-1">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider">Total Sales</span>
-            <DollarSign className="w-4 h-4 text-orange-600" />
-          </div>
-          <div className="text-base sm:text-xl font-black text-gray-900">
-            ₹{metrics.totalSales.toFixed(2)}
-          </div>
-          <div className="text-[10px] sm:text-xs text-gray-500 font-medium mt-0.5">
-            {metrics.totalInvoices} Invoices Generated
-          </div>
-        </div>
-
-        <div className="bg-white border border-emerald-200 p-3 sm:p-3.5 rounded-2xl shadow-xs bg-emerald-50/20">
-          <div className="flex items-center justify-between text-emerald-700 mb-1">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider">Paid In Full</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-base sm:text-xl font-black text-emerald-700">
-            ₹{metrics.totalPaid.toFixed(2)}
-          </div>
-          <div className="text-[10px] sm:text-xs text-emerald-600 font-medium mt-0.5">
-            Payment Verified &amp; Received
-          </div>
-        </div>
-
-        <div className="bg-white border border-amber-200 p-3 sm:p-3.5 rounded-2xl shadow-xs bg-amber-50/20">
-          <div className="flex items-center justify-between text-amber-700 mb-1">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider">Pending / Unpaid</span>
-            <Clock className="w-4 h-4 text-amber-600" />
-          </div>
-          <div className="text-base sm:text-xl font-black text-amber-700">
-            ₹{metrics.totalUnpaid.toFixed(2)}
-          </div>
-          <div className="text-[10px] sm:text-xs text-amber-600 font-medium mt-0.5">
-            Awaiting Customer Payment
-          </div>
-        </div>
-
-        <div className="bg-white border border-blue-200 p-3 sm:p-3.5 rounded-2xl shadow-xs bg-blue-50/20">
-          <div className="flex items-center justify-between text-blue-700 mb-1">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider">Customers</span>
-            <Users className="w-4 h-4 text-blue-600" />
-          </div>
-          <div className="text-base sm:text-xl font-black text-blue-900">
-            {metrics.uniqueCustomers}
-          </div>
-          <div className="text-[10px] sm:text-xs text-blue-600 font-medium mt-0.5">
-            Unique Buyers Recorded
-          </div>
-        </div>
+        <MetricCard
+          tone="orange"
+          title="Total Sales"
+          value={`₹${metrics.totalSales.toFixed(2)}`}
+          note={`${metrics.totalInvoices} Invoices Generated`}
+          badge={metrics.yesterday > 0 ? (
+            <>
+              {metrics.today >= metrics.yesterday ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+              {metrics.today >= metrics.yesterday ? '+' : ''}
+              {Math.round(((metrics.today - metrics.yesterday) / metrics.yesterday) * 100)}% today
+            </>
+          ) : `₹${Math.round(metrics.today)} today`}
+        />
+        <MetricCard
+          tone="green"
+          title="Amount Received"
+          value={`₹${metrics.totalPaid.toFixed(2)}`}
+          note={`${metrics.paidCount} ${metrics.paidCount === 1 ? 'Order' : 'Orders'} Paid In Full`}
+          badge={`${metrics.totalSales ? ((metrics.totalPaid / metrics.totalSales) * 100).toFixed(1) : '0.0'}%`}
+        />
+        <MetricCard
+          tone="amber"
+          title="Pending / Unpaid"
+          value={`₹${metrics.totalUnpaid.toFixed(2)}`}
+          note={`${metrics.unpaidCount} ${metrics.unpaidCount === 1 ? 'Invoice' : 'Invoices'} Awaiting Payment`}
+          badge={<><AlertCircle className="w-3 h-3" />{metrics.unpaidCount} Unpaid</>}
+        />
+        <MetricCard
+          tone="blue"
+          title="Customers"
+          value={`${metrics.uniqueCustomers} ${metrics.uniqueCustomers === 1 ? 'Buyer' : 'Buyers'}`}
+          note="Unique Buyers Recorded"
+          badge={<><Users className="w-3 h-3" />{modeName}</>}
+        />
       </div>
 
       {/* Search & Filter Toolbar */}
@@ -376,6 +436,30 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         <div className="flex items-center flex-wrap gap-2">
           {activeSubTab === 'invoices' && (
             <>
+              {/* Date Filter */}
+              <select
+                aria-label="Date filter"
+                value={dateFilter}
+                onChange={e => setDateFilter(e.target.value as DateFilter)}
+                className="px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold bg-white text-gray-800"
+              >
+                <option value="all">All dates</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">Last 7 days</option>
+                <option value="month">This month</option>
+                <option value="date">Pick a date</option>
+              </select>
+              {dateFilter === 'date' && (
+                <input
+                  type="date"
+                  aria-label="Bill date"
+                  value={pickedDate}
+                  onChange={e => setPickedDate(e.target.value)}
+                  className="px-2 py-1 border border-gray-300 rounded-lg text-xs font-semibold"
+                />
+              )}
+
               {/* Payment Status Filter */}
               <div className="flex items-center bg-gray-100 p-0.5 rounded-xl border border-gray-200">
                 <button
@@ -400,6 +484,17 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 >
                   Paid
                 </button>
+                {billingMode === 'retail' && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('partial')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                      statusFilter === 'partial' ? 'bg-blue-600 text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Partial
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setStatusFilter('unpaid')}
@@ -412,56 +507,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                   Unpaid
                 </button>
               </div>
-
-              {/* Mode Filter */}
-              <div className="flex items-center bg-gray-100 p-0.5 rounded-xl border border-gray-200">
-                <button
-                  type="button"
-                  onClick={() => setModeFilter('all')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
-                    modeFilter === 'all'
-                      ? 'bg-white text-gray-900 shadow-2xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  All Modes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModeFilter('wholesale')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
-                    modeFilter === 'wholesale'
-                      ? 'bg-orange-600 text-white shadow-2xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Wholesale
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModeFilter('retail')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
-                    modeFilter === 'retail'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Retail
-                </button>
-              </div>
             </>
-          )}
-
-          {activeSubTab === 'customers' && (
-            <button
-              type="button"
-              onClick={handleExportCustomersCSV}
-              className="flex items-center space-x-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-xs font-bold border border-gray-300 transition"
-              title="Export Customer History to CSV"
-            >
-              <Download className="w-3.5 h-3.5 text-gray-600" />
-              <span>Export CSV</span>
-            </button>
           )}
 
           {/* Refresh button */}
@@ -492,150 +538,49 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               <FileText className="w-10 h-10 text-gray-300 mx-auto mb-2" />
               <h3 className="font-extrabold text-sm sm:text-base text-gray-700">No Invoices Found</h3>
               <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                {searchQuery || statusFilter !== 'all' || modeFilter !== 'all'
+                {searchQuery || statusFilter !== 'all' || dateFilter !== 'all'
                   ? 'No invoices match your search filters. Try clearing filters.'
                   : 'Generate your first bill from the Billing screen to start tracking invoices.'}
               </p>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredInvoices.map(inv => {
-                const isPaid = inv.paymentStatus === 'paid';
-                return (
-                  <div
-                    key={inv.invoiceNumber}
-                    className="bg-white border border-gray-200 hover:border-orange-300 rounded-2xl p-3 sm:p-4 shadow-2xs hover:shadow-sm transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-                  >
-                    {/* Left: Invoice info & Customer */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center flex-wrap gap-2 mb-1">
-                        <span className="font-black text-sm sm:text-base text-gray-900 bg-gray-100 px-2.5 py-0.5 rounded-lg">
-                          #{inv.invoiceNumber}
-                        </span>
-                        <span className="text-xs text-gray-500 flex items-center font-medium">
-                          <Calendar className="w-3.5 h-3.5 mr-1 text-gray-400" />
-                          {inv.invoiceDate}
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                            inv.billingMode === 'retail'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-orange-100 text-orange-800'
-                          }`}
-                        >
-                          {inv.billingMode || 'wholesale'}
-                        </span>
-                        <span
-                          className={`text-[11px] font-black px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
-                            isPaid
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                              : 'bg-amber-100 text-amber-800 border border-amber-300'
-                          }`}
-                        >
-                          {isPaid ? (
-                            <>
-                              <CheckCircle2 className="w-3 h-3 text-emerald-700" />
-                              <span>PAID {inv.paymentMethod ? `(${inv.paymentMethod.toUpperCase()})` : ''}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Clock className="w-3 h-3 text-amber-700" />
-                              <span>UNPAID (Pending)</span>
-                            </>
-                          )}
-                        </span>
-                      </div>
+              {pageInvoices.map(inv => (
+                <InvoiceRow
+                  key={inv.invoiceNumber}
+                  invoice={inv}
+                  enteredAt={formatEntryTime(inv.createdAt)}
+                  onTogglePayment={() => handleTogglePayment(inv)}
+                  onCollect={() => handleCollect(inv)}
+                  onView={() => handleViewInvoice(inv)}
+                  onShare={() => handleWhatsAppShare(inv)}
+                  onDelete={() => handleDeleteInvoice(inv.invoiceNumber)}
+                  onOpenCustomer={customerKey(inv.customer) ? () => onOpenCustomer(customerKey(inv.customer)) : undefined}
+                />
+              ))}
 
-                      {/* Customer Details */}
-                      <div className="flex items-center flex-wrap text-xs text-gray-600 gap-x-3 gap-y-1 mt-1">
-                        <span className="font-bold text-gray-900 flex items-center">
-                          <User className="w-3.5 h-3.5 mr-1 text-orange-600" />
-                          {inv.customer.name || 'Walk-in Customer'}
-                        </span>
-                        {inv.customer.mobile && (
-                          <span className="flex items-center text-gray-500">
-                            <Phone className="w-3 h-3 mr-1 text-gray-400" />
-                            {inv.customer.mobile}
-                          </span>
-                        )}
-                        {inv.customer.city && (
-                          <span className="flex items-center text-gray-500">
-                            <MapPin className="w-3 h-3 mr-1 text-gray-400" />
-                            {inv.customer.city}
-                          </span>
-                        )}
-                        <span className="text-gray-400">•</span>
-                        <span className="text-gray-500">
-                          {inv.items.length} {inv.items.length === 1 ? 'item' : 'items'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Middle: Net Amount */}
-                    <div className="text-left sm:text-right flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-2 border-t sm:border-t-0 pt-2 sm:pt-0 border-gray-100">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-gray-400 block sm:inline">
-                          Net Amount:{' '}
-                        </span>
-                        <span className="text-base sm:text-lg font-black text-gray-900">
-                          ₹{inv.totals?.netAmount ? inv.totals.netAmount.toFixed(2) : '0.00'}
-                        </span>
-                      </div>
-
-                      {/* Right: Actions */}
-                      <div className="flex items-center space-x-1.5">
-                        {/* Quick Toggle Paid / Unpaid */}
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePayment(inv)}
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1 ${
-                            isPaid
-                              ? 'bg-gray-100 hover:bg-amber-100 text-gray-700 hover:text-amber-800'
-                              : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                          }`}
-                          title={isPaid ? 'Click to mark as Unpaid' : 'Click to mark as Paid'}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{isPaid ? 'Paid' : 'Mark Paid'}</span>
-                        </button>
-
-                        {/* View & Reprint Modal */}
-                        <button
-                          type="button"
-                          onClick={() => handleViewInvoice(inv)}
-                          className="flex items-center space-x-1 px-2.5 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 rounded-xl text-xs font-bold border border-orange-200 transition"
-                          title="View, Print & Download Invoice PDF"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-orange-600" />
-                          <span>View PDF</span>
-                        </button>
-
-                        {/* WhatsApp text button */}
-                        {inv.customer.mobile && (
-                          <button
-                            type="button"
-                            onClick={() => handleWhatsAppShare(inv)}
-                            className="p-1.5 bg-green-50 hover:bg-green-100 text-green-700 rounded-xl border border-green-200 transition"
-                            title="Send WhatsApp message"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        {/* Delete invoice button */}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteInvoice(inv.invoiceNumber)}
-                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition"
-                          title="Delete invoice record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              <div className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
+                <span>
+                  Showing {pageStart + 1}-{pageStart + pageInvoices.length} of {filteredInvoices.length} invoices
+                </span>
+                <div className="flex items-center gap-2">
+                  <button type="button" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="p-1.5 rounded-lg hover:bg-gray-100 disabled:opacity-30">
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2.5 py-1 rounded-lg bg-gray-100 border border-gray-200 font-semibold text-gray-900">
+                    {currentPage} / {pageCount}
+                  </span>
+                  <button type="button" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)} className="p-1.5 rounded-lg hover:bg-gray-100 disabled:opacity-30">
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+                <ExportMenu
+                  openUp
+                  buttonClass="flex items-center gap-1.5 text-xs font-semibold text-gray-700 hover:text-orange-700"
+                  onInvoices={handleExportInvoicesExcel}
+                  onCustomers={handleExportCustomersExcel}
+                />
+              </div>
             </div>
           )}
         </>
@@ -746,11 +691,14 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                               key={inv.invoiceNumber}
                               className="bg-white border border-gray-200 rounded-xl p-2.5 sm:p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 shadow-2xs"
                             >
-                              <div className="flex items-center space-x-2 text-xs">
+                              <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs">
                                 <span className="font-extrabold text-gray-900 bg-gray-100 px-2 py-0.5 rounded-md">
                                   #{inv.invoiceNumber}
                                 </span>
-                                <span className="text-gray-500">{inv.invoiceDate}</span>
+                                <span className="text-gray-500">Bill Date: {inv.invoiceDate}</span>
+                                {inv.createdAt && (
+                                  <span className="text-gray-500">Entered: {formatEntryTime(inv.createdAt)}</span>
+                                )}
                                 <span className="font-medium text-gray-600">
                                   ({inv.items.length} items)
                                 </span>
@@ -761,7 +709,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                                       : 'bg-amber-100 text-amber-800'
                                   }`}
                                 >
-                                  {inv.paymentStatus === 'paid' ? 'PAID' : 'UNPAID'}
+                                  {paymentState(inv).toUpperCase()}
                                 </span>
                               </div>
 
@@ -790,6 +738,9 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             </div>
           )}
         </>
+      )}
+      {paying && (
+        <PaymentDialog invoice={paying} onConfirm={handleRecordPayment} onClose={() => setPaying(null)} />
       )}
     </div>
   );

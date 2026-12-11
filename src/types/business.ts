@@ -26,6 +26,14 @@ export interface BusinessSettings {
   termsAndConditions: string; // e.g. "SUBJECT TO SIVAKASI-JURISDICATION ONLY. GOODS ONCE SOLD CAN'T TAKEN BACK"
   taxExemptionNote: string; // e.g. "BELOW TURN-OVER LIMIT. (NO TAX COLLECTED.) {NON-TAX PAYER}."
   signatureText: string; // e.g. "Authorized Signature"
+
+  // Printed on the wholesale bill
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  interestNote?: string;
+  wholesaleCgstPercent?: number; // default 9
+  wholesaleSgstPercent?: number; // default 9
 }
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
@@ -54,5 +62,11 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   hsnCode: "3604",
   termsAndConditions: "SUBJECT TO SIVAKASI-JURISDICATION ONLY. GOODS ONCE SOLD CAN'T TAKEN BACK",
   taxExemptionNote: "BELOW TURN-OVER LIMIT. (NO TAX COLLECTED.) {NON-TAX PAYER}.",
-  signatureText: "Authorized Signature"
+  signatureText: "Authorized Signature",
+  bankName: 'BANK OF BARODA',
+  bankAccountNo: '33090500007278',
+  bankIfsc: 'BARB0SIVAKA',
+  interestNote: 'Interest @ 18% p.a charged on the bills not paid on date.',
+  wholesaleCgstPercent: 9,
+  wholesaleSgstPercent: 9
 };

@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import jsPDF from 'jspdf';
 import { InvoiceData } from '../types/invoice';
 import { BusinessSettings } from '../types/business';
-import { shareInvoicePDF, openWhatsAppChat } from '../utils/share';
+import { shareInvoicePDF, openWhatsAppWeb } from '../utils/share';
 import { generateInvoicePDF } from '../utils/pdfGenerator';
 import { saveInvoice } from '../db/index';
+import { amountPaid, balanceDue, withPayment } from '../utils/payments';
+import { PaymentDialog } from './PaymentDialog';
 import { Download, Share2, Printer, CheckCircle, X, ExternalLink, Check, AlertCircle } from 'lucide-react';
 
 interface InvoicePreviewModalProps {
@@ -29,13 +31,17 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   const [pdfDataUri, setPdfDataUri] = useState<string>('');
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
 
   useEffect(() => {
     setActiveInvoice(invoiceData);
     setActivePdfDoc(pdfDoc);
   }, [invoiceData, pdfDoc]);
 
-  const filename = activeInvoice ? `Invoice_${activeInvoice.invoiceNumber}.pdf` : 'Invoice.pdf';
+  const billTitle = activeInvoice?.billingMode === 'retail' ? 'Invoice' : 'Estimated Bill';
+  const filename = activeInvoice
+    ? `${billTitle.replace(' ', '_')}_${activeInvoice.invoiceNumber}.pdf`
+    : 'Invoice.pdf';
 
   useEffect(() => {
     if (activePdfDoc && isOpen) {
@@ -53,11 +59,32 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   if (!isOpen || !activePdfDoc || !activeInvoice) return null;
 
+  const handleRecordPayment = async (amount: number) => {
+    const updatedInvoice = withPayment(activeInvoice, amount);
+    await saveInvoice(updatedInvoice);
+    const updatedDoc = generateInvoicePDF(updatedInvoice, businessSettings);
+    setActiveInvoice(updatedInvoice);
+    setActivePdfDoc(updatedDoc);
+    setPdfDataUri(updatedDoc.output('datauristring'));
+    setIsPaying(false);
+    setShareNotice(
+      updatedInvoice.paymentStatus === 'paid'
+        ? '✅ Paid in full. Invoice updated with the PAID stamp.'
+        : `Part payment saved. Balance due ₹${balanceDue(updatedInvoice).toFixed(2)}.`
+    );
+  };
+
   const handleTogglePaidStatus = async () => {
+    // Retail asks whether the full amount or a part is being paid
+    if (activeInvoice.billingMode === 'retail' && activeInvoice.paymentStatus !== 'paid') {
+      setIsPaying(true);
+      return;
+    }
     const nextStatus = activeInvoice.paymentStatus === 'paid' ? 'unpaid' : 'paid';
     const updatedInvoice: InvoiceData = {
       ...activeInvoice,
       paymentStatus: nextStatus,
+      payments: nextStatus === 'paid' ? activeInvoice.payments : undefined,
       paymentMethod: nextStatus === 'paid' ? (activeInvoice.paymentMethod || 'upi') : undefined
     };
     const updatedDoc = generateInvoicePDF(updatedInvoice, businessSettings);
@@ -90,21 +117,31 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   const handleShare = async () => {
     try {
-      const res = await shareInvoicePDF(activePdfDoc, filename, activeInvoice.customer.mobile);
+      const res = await shareInvoicePDF(activePdfDoc, filename, activeInvoice.customer.mobile, billMessage());
       setShareNotice(res.message);
     } catch (err: any) {
       setShareNotice('Failed to share: ' + (err.message || 'unknown error'));
     }
   };
 
-  const handleDirectWhatsAppText = () => {
-    if (!activeInvoice.customer.mobile) {
-      alert('Please enter customer mobile number to open WhatsApp chat.');
-      return;
-    }
-    const statusNote = activeInvoice.paymentStatus === 'paid' ? ' [Payment Status: PAID ✅]' : ' [Scan QR to Pay with UPI]';
-    const text = `Hello ${activeInvoice.customer.name || 'Sir/Madam'},\nYour invoice #${activeInvoice.invoiceNumber} for Net Amount: ₹${activeInvoice.totals.netAmount.toFixed(2)}${statusNote} has been prepared. (Attached PDF: ${filename})`;
-    openWhatsAppChat(activeInvoice.customer.mobile, text);
+  const billMessage = () => {
+    const statusNote = activeInvoice.paymentStatus === 'paid'
+      ? ' [Payment Status: PAID ✅]'
+      : amountPaid(activeInvoice) > 0
+        ? ` [Paid ₹${amountPaid(activeInvoice).toFixed(2)}, balance ₹${balanceDue(activeInvoice).toFixed(2)}]`
+        : ' [Scan the QR code on the bill to pay with UPI]';
+    return `Hello ${activeInvoice.customer.name || 'Sir/Madam'},
+Your ${billTitle.toLowerCase()} #${activeInvoice.invoiceNumber} for Net Amount: ₹${activeInvoice.totals.netAmount.toFixed(2)}${statusNote}.
+Thank you for shopping at ${businessSettings.shopName}!`;
+  };
+
+  // Opens WhatsApp Web on the customer's chat with the message typed in. WhatsApp cannot be
+  // given a file by a link, so the PDF is saved for attaching in one more step. (Share PDF
+  // sends the file itself through the device's share window instead.)
+  const handleSendWhatsApp = () => {
+    activePdfDoc.save(filename);
+    openWhatsAppWeb(activeInvoice.customer.mobile, billMessage());
+    setShareNotice(`WhatsApp Web is opening on ${activeInvoice.customer.mobile ? "the customer's chat" : 'a new message'}. ${filename} was saved: drag it from the browser's downloads list into the chat, or click the attach (📎) button, choose Document and select it.`);
   };
 
   const handleDone = async () => {
@@ -126,7 +163,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center space-x-2">
             <span className="font-extrabold text-gray-900 text-sm sm:text-base">
-              Invoice #{activeInvoice.invoiceNumber}
+              {billTitle} #{activeInvoice.invoiceNumber}
             </span>
             <span className="text-xs bg-orange-100 text-orange-800 font-black px-2 py-0.5 rounded-full">
               ₹{activeInvoice.totals.netAmount.toFixed(2)}
@@ -138,7 +175,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
                   : 'bg-amber-100 text-amber-800 border border-amber-300'
               }`}
             >
-              <span>{activeInvoice.paymentStatus === 'paid' ? '✅ PAID' : '⏳ UNPAID'}</span>
+              <span>{activeInvoice.paymentStatus === 'paid' ? '✅ PAID' : amountPaid(activeInvoice) > 0 ? 'PARTIAL' : '⏳ UNPAID'}</span>
             </span>
           </div>
 
@@ -191,7 +228,13 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
             ) : (
               <>
                 <AlertCircle className="w-4 h-4 mr-1.5" />
-                <span>Customer Paid? Click to Mark as PAID</span>
+                <span>
+                  {activeInvoice.billingMode !== 'retail'
+                    ? 'Customer Paid? Click to Mark as PAID'
+                    : amountPaid(activeInvoice) > 0
+                      ? `Collect Balance ₹${balanceDue(activeInvoice).toFixed(2)}`
+                      : 'Collect Payment (Full or Partial)'}
+                </span>
               </>
             )}
           </button>
@@ -231,16 +274,14 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
             <span>Print</span>
           </button>
 
-          {activeInvoice.customer.mobile && (
-            <button
-              onClick={handleDirectWhatsAppText}
-              className="col-span-2 sm:col-span-1 flex items-center justify-center py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300 transition"
-              title="Send bill details via WhatsApp message"
-            >
-              <ExternalLink className="w-3.5 h-3.5 mr-1.5 text-emerald-700" />
-              <span>Send WhatsApp Text</span>
-            </button>
-          )}
+          <button
+            onClick={handleSendWhatsApp}
+            className="col-span-2 sm:col-span-1 flex items-center justify-center py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300 transition"
+            title="Send the bill PDF and message together on WhatsApp"
+          >
+            <ExternalLink className="w-3.5 h-3.5 mr-1.5 text-emerald-700" />
+            <span>Send on WhatsApp</span>
+          </button>
         </div>
 
         {shareNotice && (
@@ -256,7 +297,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         <div className="flex-1 overflow-auto bg-gray-100 p-2 sm:p-4 flex items-center justify-center min-h-[300px]">
           {pdfDataUri ? (
             <iframe
-              src={pdfDataUri}
+              src={`${pdfDataUri}#view=FitH`}
               title="Invoice Preview"
               className="w-full h-full min-h-[350px] sm:min-h-[500px] bg-white rounded-xl shadow-inner border border-gray-300"
             />
@@ -267,6 +308,9 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           )}
         </div>
       </div>
+      {isPaying && (
+        <PaymentDialog invoice={activeInvoice} onConfirm={handleRecordPayment} onClose={() => setIsPaying(false)} />
+      )}
     </div>
   );
 };

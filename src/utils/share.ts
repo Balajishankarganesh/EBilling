@@ -9,7 +9,8 @@ export interface ShareResult {
 export async function shareInvoicePDF(
   doc: jsPDF,
   filename: string,
-  customerMobile?: string
+  customerMobile?: string,
+  text?: string
 ): Promise<ShareResult> {
   const blob = doc.output('blob');
   const file = new File([blob], filename, { type: 'application/pdf' });
@@ -19,7 +20,7 @@ export async function shareInvoicePDF(
     try {
       await navigator.share({
         title: filename,
-        text: `Invoice ${filename} from Cracker Shop`,
+        text: text ?? `${filename} from Cracker Shop`,
         files: [file]
       });
       return {
@@ -57,9 +58,19 @@ export async function shareInvoicePDF(
   };
 }
 
+/** Digits for a wa.me link: country code 91 added, and a leading 0 or +91 tidied */
+export function whatsAppNumber(mobile: string): string {
+  const digits = mobile.replace(/\D/g, '').replace(/^0+/, '');
+  return digits.length === 10 ? `91${digits}` : digits;
+}
+
+/** WhatsApp Web, straight to the customer's chat with the message typed in */
+export function openWhatsAppWeb(customerMobile: string | undefined, text: string): void {
+  const phone = customerMobile ? `phone=${whatsAppNumber(customerMobile)}&` : '';
+  window.open(`https://web.whatsapp.com/send?${phone}text=${encodeURIComponent(text)}`, '_blank');
+}
+
 export function openWhatsAppChat(customerMobile: string, text: string): void {
-  const cleanNumber = customerMobile.replace(/\D/g, '');
-  const fullNumber = cleanNumber.length === 10 ? `91${cleanNumber}` : cleanNumber;
-  const url = `https://wa.me/${fullNumber}?text=${encodeURIComponent(text)}`;
+  const url = `https://wa.me/${whatsAppNumber(customerMobile)}?text=${encodeURIComponent(text)}`;
   window.open(url, '_blank');
 }

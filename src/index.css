@@ -10,3 +10,65 @@
     -webkit-tap-highlight-color: transparent;
   }
 }
+
+/* Phones zoom into any field whose text is under 16px, which breaks the layout */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* A wide table becomes one card per row on phones and tablets, so nothing needs
+   sideways scrolling. Each cell shows its heading from data-label. */
+@media (max-width: 1023px) {
+  .stack-table,
+  .stack-table tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .stack-table thead {
+    display: none;
+  }
+
+  .stack-table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 10px 12px;
+    padding: 12px;
+  }
+
+  /* Retail rows have fewer, narrower cells: three across */
+  .stack-table.stack-compact tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .stack-table td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+    min-width: 0;
+    padding: 0 !important;
+    text-align: left;
+  }
+
+  .stack-table td[data-label]::before {
+    content: attr(data-label);
+    margin-bottom: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #6b7280;
+  }
+
+  .stack-table td[data-wide] {
+    grid-column: 1 / -1;
+  }
+
+  .stack-table td[data-skip] {
+    display: none;
+  }
+}

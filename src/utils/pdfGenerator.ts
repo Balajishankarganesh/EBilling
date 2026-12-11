@@ -2,8 +2,13 @@ import jsPDF from 'jspdf';
 import QRCode from 'qrcode';
 import { InvoiceData } from '../types/invoice';
 import { BusinessSettings } from '../types/business';
+import { generateWholesalePDF } from './wholesalePdf';
+import { amountPaid, balanceDue } from './payments';
 
 export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSettings): jsPDF {
+  // Wholesale bills have their own layout; the one below is used for retail
+  if (invoice.billingMode !== 'retail') return generateWholesalePDF(invoice, business);
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -157,104 +162,75 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
     pdf.text(`Page :   ${pageNum}   of   ${totalPages}`, right - 2, 288, { align: 'right' });
   };
 
-  // Wholesale Cracker Invoice Structure:
-  // Page 1: Items up to 32 (with grid lines filling Page 1)
-  // Page 2: Continuation lines (if any) or 5 empty grid rows, followed by the complete Summary Section exactly matching Image 2!
-  const itemsPerPage = 32;
-  const totalItemPages = Math.max(1, Math.ceil(invoice.items.length / itemsPerPage));
-  // Total pages: If items fit on Page 1, Page 2 is the Settlement / Summary page (exactly 2 pages, matching reference KOVAI SENTHIL 1.pdf)
-  // If >32 items (e.g. 40 items), Page 1 (32 items) + Page 2 (8 items + summary) = 2 pages, or Page 3 if needed.
-  let totalPages = totalItemPages + 1;
-  if (invoice.items.length > itemsPerPage && (invoice.items.length % itemsPerPage) <= 12) {
-    // If the last page has <= 12 items, summary can fit right below them on that same page!
-    totalPages = totalItemPages;
-  }
+  // Only listed products get a table row (no blank filler rows). The summary is always
+  // anchored to the bottom of the last page, adding a page if the rows reach into it.
+  const tableStartY = 81;
+  const rowHeight = 5.8;
+  const pageBottomY = 283; // keeps content clear of the footer at y = 288
 
-  let currentItemIdx = 0;
+  // 8 calculation rows on the right of the summary box
+  const calcRowHeight = 7.2;
+  const summaryBoxHeight = calcRowHeight * 8; // ~57.6mm
+  const wordsRowH = 8.5;
+  const signatureHeight = 21;
+  const summaryTopY = pageBottomY - (summaryBoxHeight + wordsRowH + signatureHeight);
 
-  // Render Page 1 (and subsequent item pages if > 32 items)
-  for (let page = 1; page <= totalItemPages; page++) {
-    if (page > 1) {
-      doc.addPage();
-    }
-    drawPageHeader(doc);
-
-    const startY = 81;
-    const rowHeight = 5.8;
-    const maxRowsOnPage = 33;
-    let y = startY;
-
-    const pageItemsEnd = Math.min(invoice.items.length, page * itemsPerPage);
-
-    // Draw rows for items
-    for (let r = 0; r < maxRowsOnPage; r++) {
-      const nextY = y + rowHeight;
-      // Draw row bottom line
-      doc.line(left, nextY, right, nextY);
-      // Draw vertical column dividers for this row
-      for (let i = 0; i < colX.length; i++) {
-        doc.line(colX[i], y, colX[i], nextY);
-      }
-
-      if (currentItemIdx < pageItemsEnd) {
-        const item = invoice.items[currentItemIdx];
-        const sNoStr = String(currentItemIdx + 1).padStart(2, '0');
-        const isNet = !item.isDiscountable;
-        const nameText = isNet ? `* ${item.productName}` : item.productName;
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.text(sNoStr, (colX[0] + colX[1]) / 2, y + 4.2, { align: 'center' });
-
-        doc.setFont('helvetica', 'bold');
-        doc.text(item.displayId || '', (colX[1] + colX[2]) / 2, y + 4.2, { align: 'center' });
-
-        doc.setFont('helvetica', isNet ? 'bold' : 'normal');
-        doc.text(nameText, colX[2] + 2, y + 4.2);
-
-        doc.setFont('helvetica', 'normal');
-        doc.text(String(item.quantity), colX[4] - 2, y + 4.2, { align: 'right' });
-        doc.text(Number(item.rate).toFixed(2), colX[5] - 2, y + 4.2, { align: 'right' });
-        doc.text(item.per || '1 Box', (colX[5] + colX[6]) / 2, y + 4.2, { align: 'center' });
-
-        doc.setFont('helvetica', 'bold');
-        doc.text(Number(item.amount).toFixed(2), colX[7] - 2, y + 4.2, { align: 'right' });
-
-        currentItemIdx++;
-      }
-
-      y = nextY;
-    }
-
-    drawPageFooter(doc, page, totalPages);
-  }
-
-  // Now Render Final Summary Page (EXACT Replica of Image 2!)
-  doc.addPage();
   drawPageHeader(doc);
+  let currentY = tableStartY;
 
-  let currentY = 81;
-  const gridRowHeight = 5.6;
-  const emptyGridRows = 5; // 5 empty continuation grid rows at top, matching Image 2 exactly
+  const startNewPage = () => {
+    doc.addPage();
+    drawPageHeader(doc);
+    currentY = tableStartY;
+  };
 
-  for (let r = 0; r < emptyGridRows; r++) {
-    const nextY = currentY + gridRowHeight;
+  invoice.items.forEach((item, index) => {
+    if (currentY + rowHeight > pageBottomY) startNewPage();
+
+    const y = currentY;
+    const nextY = y + rowHeight;
+    // Row bottom line and vertical column dividers
     doc.line(left, nextY, right, nextY);
     for (let i = 0; i < colX.length; i++) {
-      doc.line(colX[i], currentY, colX[i], nextY);
+      doc.line(colX[i], y, colX[i], nextY);
     }
-    currentY = nextY;
-  }
 
-  // Summary Section Starts at currentY (approx 109mm)
-  const summaryStartY = currentY;
+    const sNoStr = String(index + 1).padStart(2, '0');
+    const isNet = !item.isDiscountable;
+    const nameText = isNet ? `* ${item.productName}` : item.productName;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.text(sNoStr, (colX[0] + colX[1]) / 2, y + 4.2, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.text(item.displayId || '', (colX[1] + colX[2]) / 2, y + 4.2, { align: 'center' });
+
+    doc.setFont('helvetica', isNet ? 'bold' : 'normal');
+    doc.text(nameText, colX[2] + 2, y + 4.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.text(String(item.quantity), colX[4] - 2, y + 4.2, { align: 'right' });
+    doc.text(Number(item.rate).toFixed(2), colX[5] - 2, y + 4.2, { align: 'right' });
+    doc.text(item.per || '1 Box', (colX[5] + colX[6]) / 2, y + 4.2, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.text(Number(item.amount).toFixed(2), colX[7] - 2, y + 4.2, { align: 'right' });
+
+    currentY = nextY;
+  });
+
+  if (currentY > summaryTopY) startNewPage();
+
+  // Close the invoice's side borders between the last row and the summary
+  doc.line(left, currentY, left, summaryTopY);
+  doc.line(right, currentY, right, summaryTopY);
+
+  const summaryStartY = summaryTopY;
   const rightColX = splitX; // 120mm
   const rightWidth = right - rightColX; // 80mm
   const leftWidth = rightColX - left; // 110mm
 
-  // 8 calculation rows on the right
-  const calcRowHeight = 7.2;
-  const summaryBoxHeight = calcRowHeight * 8; // ~57.6mm
   const summaryEndY = summaryStartY + summaryBoxHeight;
 
   // Outer border around summary box and vertical divider
@@ -397,11 +373,10 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
     doc.setTextColor(6, 78, 59);
     doc.text(`AMOUNT PAID: Rs. ${invoice.totals.netAmount.toFixed(2)}`, stampX + stampW / 2, stampY + 14, { align: 'center' });
 
-    // Mode & Date
+    // Date
     doc.setFontSize(7.5);
     doc.setTextColor(5, 150, 105);
-    const methodText = (invoice.paymentMethod || 'UPI / Cash').toUpperCase();
-    doc.text(`Payment Mode: ${methodText}  |  Date: ${invoice.invoiceDate}`, stampX + stampW / 2, stampY + 18.5, { align: 'center' });
+    doc.text(`Date: ${invoice.invoiceDate}`, stampX + stampW / 2, stampY + 18.5, { align: 'center' });
     doc.setFontSize(6.5);
     doc.text('PAYMENT VERIFIED & RECEIVED WITH THANKS', stampX + stampW / 2, stampY + 22.5, { align: 'center' });
 
@@ -414,7 +389,8 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
     try {
       const upiId = business.upiId || '9159017999@okbizaxis';
       const upiPayee = encodeURIComponent(business.shopName || 'Selvi Crackers');
-      const upiAmount = invoice.totals.netAmount.toFixed(2);
+      const received = amountPaid(invoice);
+      const upiAmount = balanceDue(invoice).toFixed(2); // what is still to be paid
       const upiNote = encodeURIComponent(`Invoice_${invoice.invoiceNumber}`);
       const upiUrl = `upi://pay?pa=${upiId}&pn=${upiPayee}&am=${upiAmount}&cu=INR&tn=${upiNote}`;
 
@@ -444,7 +420,7 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
 
       doc.setFontSize(10);
       doc.setTextColor(180, 83, 9);
-      doc.text(`Rs. ${invoice.totals.netAmount.toFixed(2)}`, infoX, qrY + 9.5);
+      doc.text(`Rs. ${upiAmount}`, infoX, qrY + 9.5);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
@@ -462,6 +438,12 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
       doc.setTextColor(100, 100, 100);
       doc.text('SCAN WITH ANY APP', qrX + qrSize / 2, qrY + qrSize + 3, { align: 'center' });
 
+      if (received > 0) {
+        doc.setFontSize(7.5);
+        doc.setTextColor(0, 0, 0);
+        doc.text(`PART PAID : Rs. ${received.toFixed(2)}    BALANCE DUE : Rs. ${upiAmount}`, qrX, qrY + 29);
+      }
+
       // Reset color
       doc.setTextColor(0, 0, 0);
     } catch (e) {
@@ -473,7 +455,6 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
   // ROW BELOW SUMMARY: Rupees In Words
   // -------------------------------------------------------------------------
   const wordsRowY = summaryEndY;
-  const wordsRowH = 8.5;
   doc.line(left, wordsRowY, right, wordsRowY);
   doc.line(left, wordsRowY + wordsRowH, right, wordsRowY + wordsRowH);
   doc.line(left, wordsRowY, left, wordsRowY + wordsRowH);
@@ -501,8 +482,12 @@ export function generateInvoicePDF(invoice: InvoiceData, business: BusinessSetti
     align: 'center'
   });
 
-  // Draw Page 2 Footer
-  drawPageFooter(doc, totalPages, totalPages);
+  // Footers are drawn last, once the page count is known
+  const totalPages = doc.getNumberOfPages();
+  for (let page = 1; page <= totalPages; page++) {
+    doc.setPage(page);
+    drawPageFooter(doc, page, totalPages);
+  }
 
   return doc;
 }

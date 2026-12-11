@@ -96,9 +96,13 @@ export async function getSettings(): Promise<BusinessSettings> {
     return DEFAULT_BUSINESS_SETTINGS;
   }
   const nextNum = await db.get('counters', 'next_invoice_number');
+  // Settings saved before the bank details were known hold three blank fields
+  const hasBank = settings.bankName || settings.bankAccountNo || settings.bankIfsc;
+  const { bankName, bankAccountNo, bankIfsc } = DEFAULT_BUSINESS_SETTINGS;
   return {
     ...DEFAULT_BUSINESS_SETTINGS,
     ...settings,
+    ...(hasBank ? {} : { bankName, bankAccountNo, bankIfsc }),
     nextInvoiceNumber: typeof nextNum === 'number' ? nextNum : (settings.nextInvoiceNumber || 1)
   };
 }
@@ -236,6 +240,8 @@ export async function updateInvoicePaymentStatus(
     ...inv,
     paymentStatus: status,
     paymentMethod: status === 'paid' ? (method || inv.paymentMethod || 'upi') : undefined,
+    // Marking a bill unpaid also forgets any part payments recorded on it
+    payments: status === 'paid' ? inv.payments : undefined,
     updatedAt: new Date().toISOString()
   };
   await db.put('invoices', updated);

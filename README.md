@@ -16,7 +16,8 @@ Designed for commercial single-device installation with zero cloud dependencies,
 - **Dynamic UPI Payment QR Code**: Synchronously generated vector QR code below `HSNCODE : 3604` for the exact payable amount; automatically transforms into an official emerald `[ PAID IN FULL ]` receipt stamp once paid.
 - **Customer Purchase History**: Grouped customer records with order count, total spend, payment breakdown, and direct invoice reprint/WhatsApp sharing.
 - **Offline PWA & 1-Click Desktop Launcher**: Runs completely offline. Includes `Crackers_Billing.bat` for instant 1-click startup from Windows Desktop.
-- **Pixel-Perfect PDF Generation**: Replicates the 2-page A4 portrait wholesale invoice layout matching `KOVAI SENTHIL 1.pdf`, supporting dynamic multi-page expansion for 100+ items.
+- **Wholesale Estimated Bill**: Wholesale mode prints an `ESTIMATED BILL (DUPLICATE)` with case-wise packing columns, bank details and a UPI QR code. The PDF layout described below is the retail invoice.
+- **Pixel-Perfect PDF Generation**: A4 portrait invoice based on the `KOVAI SENTHIL 1.pdf` layout, with table rows only for listed products, expanding to multiple pages for 100+ items.
 - **Complete Extracted Catalogue**: Pre-loaded with all 151 items from the 2026 Wholesale Price List.
 - **Exact Accounting Logic**: Integer paise precision calculations covering Goods Value, Discount %, Packing % (default 3%), SGST/CGST/IGST, Round Off, and Indian Currency Amount in Words.
 
@@ -103,7 +104,7 @@ The invoice layout mirrors `KOVAI SENTHIL 1.pdf`:
 - **Product Table**:
   - `S.No` | `ID` | `Product Name` | `Quantity` | `Rate` | `Per` | `Amount`
   - Non-discount items are marked with an asterisk (`*`)
-- **Summary Section (Final Page)**:
+- **Summary Section (always at the bottom of the last page)**:
   - Transport & Total Cases counter
   - Tax exemption note (`BELOW TURN-OVER LIMIT. (NO TAX COLLECTED.) {NON-TAX PAYER}.`)
   - Terms & Conditions (`SUBJECT TO SIVAKASI-JURISDICATION ONLY. GOODS ONCE SOLD CAN'T TAKEN BACK`)
