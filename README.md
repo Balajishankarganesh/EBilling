@@ -105,3 +105,7 @@ src/
   utils/        Calculations, PDFs, exports, payments and sales figures
   test/         Automated tests
 ```
+
+## Maintainer
+
+Maintained by [balaji00370](https://github.com/balaji00370).
